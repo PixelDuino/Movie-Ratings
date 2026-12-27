@@ -93,19 +93,56 @@ def country_of(details):
     return DEMONYMS.get(codes[0], names.get(codes[0], codes[0]))
 
 
+LANGS = {"en": "English", "ko": "Korean", "ja": "Japanese", "zh": "Mandarin", "cn": "Cantonese", "th": "Thai", "fr": "French",
+         "es": "Spanish", "de": "German", "it": "Italian", "hi": "Hindi", "ru": "Russian", "sv": "Swedish", "da": "Danish",
+         "no": "Norwegian", "fi": "Finnish", "id": "Indonesian", "vi": "Vietnamese", "pt": "Portuguese", "tr": "Turkish"}
+
+
 def info_from(d):
-    """What we keep from a TMDB details record: length, genres, the public score, directors and the top-billed cast."""
+    """What we keep from a TMDB details record. info_v marks that the movie has the full set."""
     credits = d.get("credits", {})
     cast = sorted(credits.get("cast", []), key=lambda c: c.get("order", 99))
     return {"runtime": d.get("runtime") or None, "genres": [g["name"] for g in d.get("genres", [])],
             "crowd": round(d["vote_average"], 1) if d.get("vote_count", 0) >= 20 and d.get("vote_average") else None,
+            "votes": d.get("vote_count", 0),
             "directors": [c["name"] for c in credits.get("crew", []) if c.get("job") == "Director"][:2],
-            "cast": [c["name"] for c in cast[:5]]}
+            "cast": [c["name"] for c in cast[:5]],
+            "overview": d.get("overview") or "", "tagline": d.get("tagline") or "", "budget": d.get("budget") or 0,
+            "revenue": d.get("revenue") or 0, "release": d.get("release_date") or "", "language": d.get("original_language") or "",
+            "info_v": 2}
 
 
 def fmt_runtime(mins):
     mins = int(mins)
     return f"{mins // 60}h {mins % 60:02d}m" if mins >= 60 else f"{mins}m"
+
+
+def money(v):
+    return f"${v / 1e6:,.1f}M" if v >= 1e6 else (f"${v:,.0f}" if v else None)
+
+
+def facts_html(i, country=None):
+    """The summary and the numbers for a movie. i is a dict made by info_from (or a movie that has the same keys)."""
+    if not i:
+        return '<div style="opacity:0.6;padding:8px 0;">No details yet.</div>'
+    release = i.get("release") or ""
+    try:
+        release = datetime.strptime(release, "%Y-%m-%d").strftime("%d %b %Y")
+    except ValueError:
+        pass
+    facts = [("Runtime", fmt_runtime(i["runtime"]) if i.get("runtime") else None), ("Released", release or None),
+             ("Country", country), ("Language", LANGS.get(i.get("language"), (i.get("language") or "").upper()) or None),
+             ("Genres", ", ".join(i.get("genres", [])) or None), ("Directed By", ", ".join(i.get("directors", [])) or None),
+             ("Cast", ", ".join(i.get("cast", [])) or None), ("Budget", money(i.get("budget", 0))),
+             ("Box Office", money(i.get("revenue", 0))),
+             ("TMDB Score", f"{i['crowd']} ({i.get('votes', 0):,} votes)" if i.get("crowd") else None)]
+    rows = "".join('<div style="display:flex;justify-content:space-between;gap:16px;border-top:1px solid rgba(128,128,128,0.25);'
+                   f'padding:8px 4px;"><div style="opacity:0.65;white-space:nowrap;">{label}</div>'
+                   f'<div style="text-align:right;font-weight:600;">{html.escape(str(v))}</div></div>' for label, v in facts if v)
+    tagline = (f'<div style="opacity:0.65;font-style:italic;padding-top:6px;">{html.escape(i["tagline"])}</div>'
+               if i.get("tagline") else "")
+    overview = (f'<div style="line-height:1.5;padding:6px 0 14px 0;">{html.escape(i["overview"])}</div>' if i.get("overview") else "")
+    return f"<div>{tagline}{overview}{rows}</div>"
 
 
 def poster_img(m, w=64):
@@ -172,8 +209,8 @@ def button_grid(grid_key, cells, cols=4):
 
 
 def counted(m):
-    """The ratings that count towards averages: members only, unless guest ratings are switched on."""
-    return {p: v for p, v in m["ratings"].items() if guests_on or not raters.get(p, {}).get("guest")}
+    """The ratings that count towards averages: everyone's."""
+    return m["ratings"]
 
 
 def avg_of(m):
@@ -206,7 +243,7 @@ def movies_html(rows):
     for rank, m in rows:
         a = avg_of(m)
         chips = "".join(
-            f'<span style="margin-right:12px;white-space:nowrap;{"opacity:0.5;" if raters.get(p, {}).get("guest") else ""}">'
+            f'<span style="margin-right:12px;white-space:nowrap;">'
             f'<span style="opacity:0.65;">{html.escape(p)}</span> <b>{v}</b></span>'
             for p, v in m["ratings"].items())
         sub = " | ".join(x for x in (str(m["year"]) if m.get("year") else "", m.get("country") or "",
@@ -269,7 +306,7 @@ def stat_cards():
     """A list of section names (text) and cards: (title, description, [(name, shown value, rank), ...])."""
     avgs = [(label_of(m), avg_of(m)) for m in movies if avg_of(m) is not None]
     gaps = [(label_of(m), max(c.values()) - min(c.values())) for m in movies for c in [counted(m)] if len(c) >= 2]
-    people = [p for p in raters if guests_on or not raters[p].get("guest")]
+    people = list(raters)
     per = {p: [m["ratings"][p] for m in movies if p in m["ratings"]] for p in people}
     means = [(p, sum(v) / len(v)) for p, v in per.items() if len(v) >= MIN_RATED]
     ctry = [(c, a) for c, n, a, _ in country_table()]
@@ -383,7 +420,7 @@ def fill_info():
     """Fetch length, genres, public score, directors and cast for every matched movie that doesn't have them yet."""
     done = 0
     for m in movies:
-        if m.get("tmdb_id") and "crowd" not in m:
+        if m.get("tmdb_id") and m.get("info_v") != 2:
             try:
                 m.update(info_from(tmdb_details(m["tmdb_id"])))
                 done += 1
@@ -398,13 +435,12 @@ def admin_tools():
         st.success(st.session_state.pop("side_flash"))
     with st.form("add", clear_on_submit=True):
         name = st.text_input("New Person")
-        guest = st.checkbox("Guest (Not Counted In Averages)")
         if st.form_submit_button("Add Person") and name.strip():
             name = name.strip()
             if name.lower() in [p.lower() for p in raters]:
                 st.error("That person already exists.")
             else:
-                raters[name] = {"guest": guest}
+                raters[name] = {}
                 save(data, sha, f"Add person {name}")
                 st.session_state.side_flash = f"Added {name}"
                 st.rerun()
@@ -430,12 +466,6 @@ def admin_tools():
                     save(data, sha, f"Rename {who} to {new}")
                     st.session_state.side_flash = f"Renamed {who} to {new}. All their ratings were updated."
                     st.rerun()
-        is_guest = raters[who].get("guest", False)
-        if st.button("Make Member" if is_guest else "Make Guest", key="guest_toggle"):
-            raters[who]["guest"] = not is_guest
-            save(data, sha, f"{who} is now a {'member' if is_guest else 'guest'}")
-            st.session_state.side_flash = f"{who} is now a {'member' if is_guest else 'guest'}."
-            st.rerun()
         rated = sum(who in m["ratings"] for m in movies)
         if rated:
             st.caption(f"{who} has rated {rated} movie{'' if rated == 1 else 's'}, so can't be removed.")
@@ -490,6 +520,7 @@ def add_movie():
     if not TMDB_KEY:
         st.warning("Poster search is off. Add TMDB_API_KEY to the app's secrets to turn it on.")
     chosen = st.session_state.get("add_pick")
+    scroll_top()
     if not chosen:
         q = st.text_input("Search For A Movie", key="add_q")
         if len(q.strip()) >= 2 and TMDB_KEY:
@@ -523,10 +554,12 @@ def add_movie():
             reset_add()
             st.session_state.flash = f"Removed {chosen['title']} from the watchlist."
             st.rerun()
+    if details:
+        st.markdown(facts_html(info_from(details)), unsafe_allow_html=True)
     dup = next((m for m in movies if (chosen["tmdb_id"] and m.get("tmdb_id") == chosen["tmdb_id"])
                 or (m["title"].lower() == chosen["title"].lower() and m.get("year") == chosen["year"])), None)
     if dup:
-        st.warning(f"{label_of(dup)} is already in the list. You can change its ratings in Edit Movie.")
+        st.warning(f"{label_of(dup)} is already in the list. Open it on the Movies tab to change its ratings.")
     options = country_options()
     guess = chosen.get("country") or (country_of(details) if details else None)
     country = st.selectbox("Country", options, index=options.index(guess) if guess in options else 0,
@@ -562,6 +595,29 @@ def add_movie():
             st.rerun()
 
 
+POSTER_CSS = ('[class*="st-key-wp_"] button, [class*="st-key-mp_"] button{aspect-ratio:2/3;width:100% !important;'
+              'min-height:0 !important;height:auto !important;padding:0 !important;background-size:cover !important;'
+              'background-position:center !important;background-repeat:no-repeat !important;'
+              'border:1px solid rgba(128,128,128,0.35) !important;border-radius:6px !important;}'
+              '[class*="st-key-wp_"] button:hover, [class*="st-key-mp_"] button:hover{border-color:#ff4b4b !important;}')
+
+
+def scroll_top():
+    """After tapping a poster, start at the top of the next screen (a phone otherwise keeps the old scroll position)."""
+    if not st.session_state.pop("scroll_top", False):
+        return
+    js = ("<script>const m=window.parent.document.querySelector('[data-testid=stMain]');"
+          "if(m){m.scrollTo(0,0);}</script>")
+    try:
+        st.iframe(js, height=1)
+    except Exception:  # an older Streamlit without st.iframe
+        try:
+            import streamlit.components.v1 as components
+            components.html(js, height=0)
+        except Exception:
+            pass
+
+
 # ---------- watchlist ----------
 def watched_it(w):
     """'Watched It': open the Add Movie screen with this movie already chosen, ready for ratings."""
@@ -571,6 +627,7 @@ def watched_it(w):
     for k in [k for k in st.session_state if str(k).startswith("add_r_")]:
         del st.session_state[k]
     st.session_state.page = "Add Movie"
+    st.session_state.scroll_top = True
 
 
 def put_on_watchlist(item, message):
@@ -617,10 +674,7 @@ def watchlist_view():
         st.info("Nothing on the watchlist yet.")
         return
     st.markdown(f"**{len(watchlist)} to watch**")
-    css = ['[class*="st-key-wp_"] button{aspect-ratio:2/3;width:100% !important;min-height:0 !important;height:auto !important;'
-           'padding:0 !important;background-size:cover !important;background-position:center !important;'
-           'background-repeat:no-repeat !important;border:1px solid rgba(128,128,128,0.35) !important;border-radius:6px !important;}'
-           '[class*="st-key-wp_"] button:hover{border-color:#ff4b4b !important;}']
+    css = [POSTER_CSS]
     items = list(reversed(watchlist))  # newest first
     with st.container(key="grid_wp"):
         for i in range(0, len(items), 3):
@@ -635,53 +689,72 @@ def watchlist_view():
     st.markdown("<style>" + "".join(css) + "</style>", unsafe_allow_html=True)
 
 
-# ---------- edit a movie ----------
-def edit_movie():
-    missing = sum(1 for m in movies if not m.get("poster"))
-    if missing and TMDB_KEY:
-        if wide_button(st, f"Auto-Match Posters ({missing} Missing)", key="auto"):
-            with st.spinner("Looking up posters..."):
-                n = auto_match()
-            save(data, sha, f"Auto-match {n} posters")
-            st.session_state.flash = f"Matched {n} of {missing} posters. Check them, and fix any wrong ones below."
-            st.rerun()
-    unfilled = sum(1 for m in movies if m.get("tmdb_id") and "crowd" not in m)
-    if unfilled and TMDB_KEY:
-        if wide_button(st, f"Fill In Movie Info ({unfilled} Missing)", key="fill"):
-            with st.spinner("Looking up movie info..."):
-                n = fill_info()
-            save(data, sha, f"Fill in info for {n} movies")
-            st.session_state.flash = f"Filled in the info for {n} of {unfilled} movies."
-            st.rerun()
-    by_id = {m["id"]: m for m in movies}
-    mid = st.selectbox("Movie", list(by_id), format_func=lambda i: label_of(by_id[i]), key="edit_sel")
-    m = by_id[mid]
-    c1, c2 = st.columns([1, 3])
-    with c1:
-        show_poster(m)
-    with c2:
-        st.markdown(f"### {label_of(m)}")
-    with st.form(f"edit_{mid}"):
-        title = st.text_input("Title", m["title"])
-        year = st.number_input("Year (0 If Unknown)", 0, 2100, int(m.get("year") or 0))
-        options = country_options()
-        country = st.selectbox("Country", options, index=options.index(m["country"]) if m.get("country") in options else 0)
-        st.markdown("**Ratings** (0 = didn't watch)")
-        new = {p: st.number_input(p, 0, 10, int(m["ratings"].get(p, 0)), key=f"er_{mid}_{i}") for i, p in enumerate(raters)}
-        if form_btn(st, "Save Changes"):
-            if not title.strip():
-                st.error("Enter a title.")
-            elif not any(new.values()):
+# ---------- movie details ----------
+def open_movie(mid):
+    st.session_state.open_movie = mid
+    st.session_state.scroll_top = True
+
+
+def close_movie():
+    st.session_state.open_movie = None
+    st.session_state.scroll_top = True
+
+
+def movie_detail(m):
+    """Everything about one movie: the summary and numbers, everyone's ratings (editable), and the tools to fix it."""
+    scroll_top()
+    mid = m["id"]
+    st.button("Back To Movies", key="detail_back", on_click=close_movie)
+    info = m if m.get("info_v") == 2 else {}
+    if not info and m.get("tmdb_id") and TMDB_KEY:  # not saved yet: look it up just to show it
+        try:
+            info = info_from(tmdb_details(m["tmdb_id"]))
+        except requests.RequestException:
+            info = {}
+    a = avg_of(m)
+    chips = "".join(f'<div style="margin-right:14px;white-space:nowrap;display:inline-block;"><span style="opacity:0.65;">'
+                    f'{html.escape(p)}</span> <b>{v}</b></div>' for p, v in m["ratings"].items())
+    with st.container(key="grid_detail"):
+        c1, c2 = st.columns([1, 2])
+        with c1:
+            show_poster(m, w=120)
+        with c2:
+            st.markdown(f"### {m['title']}" + (f" ({m['year']})" if m.get("year") else ""))
+            st.markdown(f'<div style="font-weight:700;font-size:2.2rem;line-height:1;color:#2a9d8f;">{"-" if a is None else f"{a:.1f}"}</div>'
+                        f'<div style="padding-top:8px;">{chips}</div>', unsafe_allow_html=True)
+    st.markdown(facts_html(info, m.get("country")), unsafe_allow_html=True)
+
+    st.subheader("Ratings")
+    with st.form(f"rate_{mid}"):
+        new = {p: pick(st, p, list(range(11)), index=int(m["ratings"].get(p, 0)),
+                       format_func=lambda v: "Didn't watch" if v == 0 else str(v), key=f"dr_{mid}_{i}")
+               for i, p in enumerate(raters)}
+        if form_btn(st, "Save Ratings"):
+            if not any(new.values()):
                 st.error("A movie needs at least one rating.")
             else:
-                m["title"], m["year"] = title.strip(), int(year) or None
-                m["country"] = None if country == "Unknown" else country
                 m["ratings"] = {p: v for p, v in new.items() if v}
-                save(data, sha, f"Edit movie {m['title']}")
-                st.session_state.flash = f"Saved {label_of(m)}."
+                save(data, sha, f"Ratings for {m['title']}")
+                st.session_state.flash = f"Saved the ratings for {label_of(m)}. Average {avg_of(m):.1f}"
                 st.rerun()
+
+    with st.expander("Edit Title, Year Or Country"):
+        with st.form(f"edit_{mid}"):
+            title = st.text_input("Title", m["title"])
+            year = st.number_input("Year (0 If Unknown)", 0, 2100, int(m.get("year") or 0))
+            options = country_options()
+            country = st.selectbox("Country", options, index=options.index(m["country"]) if m.get("country") in options else 0)
+            if form_btn(st, "Save Changes"):
+                if not title.strip():
+                    st.error("Enter a title.")
+                else:
+                    m["title"], m["year"] = title.strip(), int(year) or None
+                    m["country"] = None if country == "Unknown" else country
+                    save(data, sha, f"Edit movie {m['title']}")
+                    st.session_state.flash = f"Saved {label_of(m)}."
+                    st.rerun()
     if TMDB_KEY:
-        with st.expander("Find The Right Poster"):
+        with st.expander("Wrong Poster Or Details?"):
             q = st.text_input("Search", value=m["title"], key=f"pq_{mid}")
             both = st.checkbox("Also Update The Country", key=f"pc_{mid}")
             if len(q.strip()) >= 2:
@@ -695,8 +768,45 @@ def edit_movie():
     if st.checkbox("I Want To Delete This Movie", key=f"del_ok_{mid}") and st.button("Delete Movie", key="del_movie"):
         movies.remove(m)
         save(data, sha, f"Delete movie {m['title']}")
+        st.session_state.open_movie = None
         st.session_state.flash = f"Deleted {label_of(m)}."
         st.rerun()
+
+
+def rank_map():
+    """Rank by average rating, best first. Movies with the same average share a rank."""
+    avgs = {m["id"]: avg_of(m) for m in movies if avg_of(m) is not None}
+    return {i: 1 + sum(1 for b in avgs.values() if b > a + 1e-9) for i, a in avgs.items()}
+
+
+def movie_grid(shown, ranks):
+    """A grid of posters with the rank, name and average underneath. Tap a poster for its details."""
+    css = [POSTER_CSS]
+    with st.container(key="grid_mp"):
+        for i in range(0, len(shown), 3):
+            for col, m in zip(st.columns(3), shown[i:i + 3]):
+                if m.get("poster"):  # the poster is the button's background; its label is hidden
+                    css.append(f'.st-key-mp_{m["id"]} button{{background-image:url("{IMG}w342{m["poster"]}") !important;'
+                               f'color:transparent !important;}}.st-key-mp_{m["id"]} button p{{opacity:0;}}')
+                wide_button(col, m["title"], key=f"mp_{m['id']}", on_click=open_movie, args=(m["id"],))
+                a, r = avg_of(m), ranks.get(m["id"])
+                col.markdown('<div style="text-align:center;line-height:1.25;padding:2px 0 14px 0;">'
+                             f'<div style="font-size:0.85rem;">{f"#{r} " if r else ""}{html.escape(m["title"])}</div>'
+                             f'<div style="font-weight:700;font-size:1.05rem;color:#2a9d8f;">{"-" if a is None else f"{a:.1f}"}</div></div>',
+                             unsafe_allow_html=True)
+    st.markdown("<style>" + "".join(css) + "</style>", unsafe_allow_html=True)
+
+
+def movie_list(rows):
+    """The list view: poster, title, details and every rating, with a Details button under each movie."""
+    for rank, m in rows:
+        st.markdown(movies_html([(rank, m)]), unsafe_allow_html=True)
+        st.button("Details", key=f"ld_{m['id']}", on_click=open_movie, args=(m["id"],))
+
+
+def update_all():
+    """Posters for movies without one, then the full details for every matched movie that is missing them."""
+    return auto_match(), fill_info()
 
 
 # ---------- page ----------
@@ -734,25 +844,34 @@ st.markdown("""
 [class*="st-key-grid_add_"] [data-testid="stColumn"]:first-child, [class*="st-key-grid_fix"] [data-testid="stColumn"]:first-child,
 [class*="st-key-grid_wl"] [data-testid="stColumn"]:first-child {
     flex: 0 0 76px !important; }
+[class*="st-key-grid_detail"] [data-testid="stColumn"]:first-child { flex: 0 0 120px !important; }
 </style>
 """, unsafe_allow_html=True)
 
 with st.sidebar:
     st.subheader("Settings")
-    st.checkbox("Include Guest Ratings", key="guests",
-                help="Guests' ratings are always shown, but only count towards averages when this is on.")
-    guests_on = bool(st.session_state.get("guests", False))
+    st.checkbox("List View", key="list_view", help="Show the Movies tab as a list instead of a grid of posters.")
+    need = sum(1 for m in movies if not m.get("poster") or (m.get("tmdb_id") and m.get("info_v") != 2))
+    if need and TMDB_KEY and st.button(f"Update Movie Info ({need})", key="update_all"):
+        with st.spinner("Looking up posters and details..."):
+            n, k = update_all()
+        save(data, sha, f"Update movie info ({n} posters, {k} details)")
+        st.session_state.flash = f"Matched {n} posters and filled in the details for {k} more movies. Check the posters look right."
+        st.rerun()
     st.divider()
     admin_tools()
 
-pages = ["Movies", "Watchlist", "Add Movie", "Edit Movie", "Stats"]
+pages = ["Movies", "Watchlist", "Add Movie", "Stats"]
 if st.session_state.get("page") not in pages:
     st.session_state.page = "Movies"
-page = st.radio("Page", pages, horizontal=True, key="page", label_visibility="collapsed")
+page = st.radio("Page", pages, horizontal=True, key="page", label_visibility="collapsed", on_change=close_movie)
 
 # ----- movies -----
 if page == "Movies":
-    if not movies:
+    cur = next((m for m in movies if m["id"] == st.session_state.get("open_movie")), None)
+    if cur:
+        movie_detail(cur)
+    elif not movies:
         st.info("No movies yet.")
     else:
         c1, c2 = st.columns(2)
@@ -773,8 +892,11 @@ if page == "Movies":
             shown.reverse()
         elif sort == "A-Z":
             shown.sort(key=lambda m: m["title"].lower())
-        numbered = sort in ("Top Rated", "Lowest Rated")
-        st.markdown(movies_html([(i if numbered else None, m) for i, m in enumerate(shown, 1)]), unsafe_allow_html=True)
+        if st.session_state.get("list_view"):
+            numbered = sort in ("Top Rated", "Lowest Rated")
+            movie_list([(i if numbered else None, m) for i, m in enumerate(shown, 1)])
+        else:
+            movie_grid(shown, rank_map())
         st.caption("Posters and movie details from TMDB. This app is not endorsed or certified by TMDB.")
 
 # ----- watchlist -----
@@ -786,13 +908,6 @@ elif page == "Watchlist":
 elif page == "Add Movie":
     add_movie()
 
-# ----- edit movie -----
-elif page == "Edit Movie":
-    if movies:
-        edit_movie()
-    else:
-        st.info("No movies yet.")
-
 # ----- stats -----
 else:
     if not movies:
@@ -800,5 +915,5 @@ else:
     else:
         gap = sum(1 for m in movies if m.get("tmdb_id") and "crowd" not in m)
         if gap:
-            st.info(f"{gap} movies are missing their details. Press Fill In Movie Info on the Edit Movie tab.")
+            st.info(f"{gap} movies are missing their details. Press Update Movie Info in the side panel.")
         stats_html(stat_cards())
