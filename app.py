@@ -861,7 +861,7 @@ st.markdown("""
 
 with st.sidebar:
     st.subheader("Settings")
-    st.checkbox("List View", key="list_view", help="Show the Movies tab as a list instead of a grid of posters.")
+    st.checkbox("List View", key="list_view", value=True, help="Show the Movies tab as a list instead of a grid of posters.")
     need = sum(1 for m in movies if not m.get("poster") or (m.get("tmdb_id") and m.get("info_v") != 2))
     if need and TMDB_KEY and st.button(f"Update Movie Info ({need})", key="update_all"):
         with st.spinner("Looking up posters and details..."):
