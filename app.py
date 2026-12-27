@@ -237,8 +237,9 @@ def country_table():
                   key=lambda x: (-x[2], -x[1], x[0]))
 
 
-def movies_html(rows):
-    """One row per movie: poster on the left, title and details in the middle, the average on the right."""
+def movies_html(rows, poster=True):
+    """One row per movie: poster on the left, title and details in the middle, the average on the right.
+    With poster=False the poster and divider line are left out (the list view puts a tappable poster there instead)."""
     out = []
     for rank, m in rows:
         a = avg_of(m)
@@ -252,8 +253,9 @@ def movies_html(rows):
         if m.get("crowd"):
             chips += f'<span style="white-space:nowrap;opacity:0.65;">TMDB <b>{m["crowd"]}</b></span>'
         out.append(
-            '<div style="display:flex;gap:12px;align-items:flex-start;border-top:1px solid rgba(128,128,128,0.25);padding:12px 4px;">'
-            f'<div style="flex:none;">{poster_img(m)}</div><div style="flex:1;min-width:0;">'
+            f'<div style="display:flex;gap:12px;align-items:flex-start;'
+            f'{"border-top:1px solid rgba(128,128,128,0.25);padding:12px 4px;" if poster else ""}">'
+            f'{f"<div style=flex:none;>{poster_img(m)}</div>" if poster else ""}<div style="flex:1;min-width:0;">'
             '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;">'
             f'<div style="font-weight:700;font-size:1.15rem;">{f"{rank}. " if rank else ""}{html.escape(m["title"])}</div>'
             f'<div style="font-weight:700;font-size:1.4rem;color:#2a9d8f;white-space:nowrap;">{"-" if a is None else f"{a:.1f}"}</div></div>'
@@ -798,10 +800,18 @@ def movie_grid(shown, ranks):
 
 
 def movie_list(rows):
-    """The list view: poster, title, details and every rating, with a Details button under each movie."""
+    """The list view: a tappable poster on the left, the title, details and every rating on the right."""
+    css = [POSTER_CSS]
     for rank, m in rows:
-        st.markdown(movies_html([(rank, m)]), unsafe_allow_html=True)
-        st.button("Details", key=f"ld_{m['id']}", on_click=open_movie, args=(m["id"],))
+        st.markdown('<div style="border-top:1px solid rgba(128,128,128,0.25);margin:4px 0 12px 0;"></div>', unsafe_allow_html=True)
+        with st.container(key=f"grid_lv_{m['id']}"):
+            c1, c2 = st.columns([1, 4])
+            if m.get("poster"):  # the poster is the button's background; its label is hidden
+                css.append(f'.st-key-mp_{m["id"]} button{{background-image:url("{IMG}w154{m["poster"]}") !important;'
+                           f'color:transparent !important;}}.st-key-mp_{m["id"]} button p{{opacity:0;}}')
+            wide_button(c1, m["title"], key=f"mp_{m['id']}", on_click=open_movie, args=(m["id"],))
+            c2.markdown(movies_html([(rank, m)], poster=False), unsafe_allow_html=True)
+    st.markdown("<style>" + "".join(css) + "</style>", unsafe_allow_html=True)
 
 
 def update_all():
@@ -845,6 +855,7 @@ st.markdown("""
 [class*="st-key-grid_wl"] [data-testid="stColumn"]:first-child {
     flex: 0 0 76px !important; }
 [class*="st-key-grid_detail"] [data-testid="stColumn"]:first-child { flex: 0 0 120px !important; }
+[class*="st-key-grid_lv_"] [data-testid="stColumn"]:first-child { flex: 0 0 64px !important; }
 </style>
 """, unsafe_allow_html=True)
 
