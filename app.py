@@ -12,6 +12,7 @@ from datetime import datetime
 import requests
 import streamlit as st
 
+MIN_PERSON = 2  # movies a director or actor needs to appear in before they can win a stat
 MIN_RATED = 5  # movies a person needs to have rated before they can win the Generous / Harshest Critic stats
 URL = f"https://api.github.com/repos/{st.secrets['DATA_REPO']}/contents/movie_data.json"
 HEAD = {"Authorization": f"Bearer {st.secrets['GITHUB_TOKEN']}", "Accept": "application/vnd.github+json"}
@@ -75,7 +76,7 @@ def tmdb_search(query, year=None):
 
 @st.cache_data(ttl=86400, show_spinner=False)
 def tmdb_details(tmdb_id):
-    return tmdb_get(f"/movie/{tmdb_id}", language="en-US")
+    return tmdb_get(f"/movie/{tmdb_id}", language="en-US", append_to_response="credits")
 
 
 def year_of(r):
@@ -90,6 +91,21 @@ def country_of(details):
         return None
     names = {c["iso_3166_1"]: c["name"] for c in details.get("production_countries", [])}
     return DEMONYMS.get(codes[0], names.get(codes[0], codes[0]))
+
+
+def info_from(d):
+    """What we keep from a TMDB details record: length, genres, the public score, directors and the top-billed cast."""
+    credits = d.get("credits", {})
+    cast = sorted(credits.get("cast", []), key=lambda c: c.get("order", 99))
+    return {"runtime": d.get("runtime") or None, "genres": [g["name"] for g in d.get("genres", [])],
+            "crowd": round(d["vote_average"], 1) if d.get("vote_count", 0) >= 20 and d.get("vote_average") else None,
+            "directors": [c["name"] for c in credits.get("crew", []) if c.get("job") == "Director"][:2],
+            "cast": [c["name"] for c in cast[:5]]}
+
+
+def fmt_runtime(mins):
+    mins = int(mins)
+    return f"{mins // 60}h {mins % 60:02d}m" if mins >= 60 else f"{mins}m"
 
 
 def poster_img(m, w=64):
@@ -193,7 +209,11 @@ def movies_html(rows):
             f'<span style="margin-right:12px;white-space:nowrap;{"opacity:0.5;" if raters.get(p, {}).get("guest") else ""}">'
             f'<span style="opacity:0.65;">{html.escape(p)}</span> <b>{v}</b></span>'
             for p, v in m["ratings"].items())
-        sub = " | ".join(x for x in (str(m["year"]) if m.get("year") else "", m.get("country") or "") if x)
+        sub = " | ".join(x for x in (str(m["year"]) if m.get("year") else "", m.get("country") or "",
+                                     fmt_runtime(m["runtime"]) if m.get("runtime") else "",
+                                     f"Dir. {m['directors'][0]}" if m.get("directors") else "") if x)
+        if m.get("crowd"):
+            chips += f'<span style="white-space:nowrap;opacity:0.65;">TMDB <b>{m["crowd"]}</b></span>'
         out.append(
             '<div style="display:flex;gap:12px;align-items:flex-start;border-top:1px solid rgba(128,128,128,0.25);padding:12px 4px;">'
             f'<div style="flex:none;">{poster_img(m)}</div><div style="flex:1;min-width:0;">'
@@ -246,28 +266,72 @@ def ranked(items, high=True):
 
 
 def stat_cards():
-    """[(title, description, [(name, shown value, rank), ...]), ...]"""
+    """A list of section names (text) and cards: (title, description, [(name, shown value, rank), ...])."""
     avgs = [(label_of(m), avg_of(m)) for m in movies if avg_of(m) is not None]
     gaps = [(label_of(m), max(c.values()) - min(c.values())) for m in movies for c in [counted(m)] if len(c) >= 2]
-    per = {p: [m["ratings"][p] for m in movies if p in m["ratings"]] for p in raters if guests_on or not raters[p].get("guest")}
+    people = [p for p in raters if guests_on or not raters[p].get("guest")]
+    per = {p: [m["ratings"][p] for m in movies if p in m["ratings"]] for p in people}
     means = [(p, sum(v) / len(v)) for p, v in per.items() if len(v) >= MIN_RATED]
     ctry = [(c, a) for c, n, a, _ in country_table()]
+
+    def by(keys_of, min_n=1):
+        d = {}
+        for m in movies:
+            if avg_of(m) is not None:
+                for k in keys_of(m):
+                    d.setdefault(k, []).append(avg_of(m))
+        return {k: v for k, v in d.items() if len(v) >= min_n}
+    mean = lambda v: sum(v) / len(v)
+    genres, directors, actors = by(lambda m: m.get("genres") or []), by(lambda m: m.get("directors") or [], MIN_PERSON), by(lambda m: m.get("cast") or [], MIN_PERSON)
+    crowd = [(label_of(m), avg_of(m) - m["crowd"]) for m in movies if m.get("crowd") and avg_of(m) is not None]
+    off = {p: [abs(m["ratings"][p] - m["crowd"]) for m in movies if p in m["ratings"] and m.get("crowd")] for p in people}
+    runs = [(label_of(m), m["runtime"]) for m in movies if m.get("runtime")]
+    hours = [(p, sum(m["runtime"] for m in movies if p in m["ratings"] and m.get("runtime"))) for p in people]
     f1 = lambda v: f"{v:.1f}"
     show = lambda rows, fmt: [(n, fmt(v), r) for n, v, r in rows]
+    with_n = lambda d: (lambda n, v: f"{v:.1f} ({len(d[n])})")  # average and how many movies it is based on
+    show2 = lambda rows, fmt: [(n, fmt(n, v), r) for n, v, r in rows]
+    vs = lambda v: f"{v:+.1f} vs TMDB"
     return [
+        "Ratings",
         ("Top Rated Movie", "The highest average rating.", show(ranked(avgs), f1)),
         ("Wooden Spoon", "The lowest average rating.", show(ranked(avgs, high=False), f1)),
         ("Most Divisive", "The biggest gap between the highest and lowest rating a movie got.",
          show(ranked([g for g in gaps if g[1] > 0]), lambda v: f"{v:.0f} points apart")),
         ("Harshest Critic", f"The lowest average rating given (at least {MIN_RATED} movies).", show(ranked(means, high=False), f1)),
+        "Against The Crowd",
+        ("Hidden Gem", "Rated higher than TMDB's public score, by the most.", show(ranked([g for g in crowd if g[1] > 0]), vs)),
+        ("Overrated", "Rated lower than TMDB's public score, by the most.", show(ranked([g for g in crowd if g[1] < 0], high=False), vs)),
+        ("Biggest Contrarian", f"The ratings furthest from the public score, on average (at least {MIN_RATED} movies).",
+         show(ranked([(p, mean(v)) for p, v in off.items() if len(v) >= MIN_RATED]), lambda v: f"{v:.1f} away")),
+        "Where From",
         ("Best Country", "The highest average rating by country of origin.", show(ranked(ctry), f1)),
+        ("Best Genre", "The highest average rating by genre (the number of movies is in brackets).",
+         show2(ranked([(g, mean(v)) for g, v in genres.items()]), with_n(genres))),
+        "Directors And Actors",
+        ("Best Director", f"The highest average rating (at least {MIN_PERSON} movies).",
+         show2(ranked([(d, mean(v)) for d, v in directors.items()]), with_n(directors))),
+        ("Favourite Actor", f"The highest average rating of the movies they are in (at least {MIN_PERSON} movies).",
+         show2(ranked([(a, mean(v)) for a, v in actors.items()]), with_n(actors))),
+        ("Most Seen Actor", "In the most movies we have watched.",
+         show(ranked([(a, len(v)) for a, v in actors.items()]), lambda v: f"{v:.0f} movies")),
+        "Runtime",
+        ("Longest Movie", "The longest running time.", show(ranked(runs), fmt_runtime)),
+        ("Shortest Movie", "The shortest running time.", show(ranked(runs, high=False), fmt_runtime)),
+        ("Most Hours Watched", "The most time spent watching the movies they rated.",
+         show(ranked([h for h in hours if h[1] > 0]), fmt_runtime)),
     ]
 
 
 def stats_html(cards):
     """Each stat is a card. Tap it to open: a podium for the top three, everyone else listed underneath."""
     out = [ARROW_CSS]
-    for title, desc, rows in cards:
+    for card in cards:
+        if isinstance(card, str):  # a section heading
+            out.append(f'<div style="margin-top:26px;font-size:0.8rem;font-weight:700;letter-spacing:0.08em;opacity:0.55;'
+                       f'text-transform:uppercase;">{html.escape(card)}</div>')
+            continue
+        title, desc, rows = card
         box = "border-top:1px solid rgba(128,128,128,0.25);padding:12px 4px;"
         head = ('<div style="display:flex;justify-content:space-between;align-items:center;">'
                 f'<div style="font-weight:700;font-size:1.15rem;">{html.escape(title)}</div>'
@@ -290,13 +354,13 @@ def apply_tmdb(m, r, with_country=False):
     m["tmdb_id"], m["poster"] = r["id"], r.get("poster_path")
     if year_of(r):
         m["year"] = year_of(r)
-    if with_country:
-        try:
-            d = tmdb_details(r["id"])
+    try:
+        d = tmdb_details(r["id"])
+        m.update(info_from(d))
+        if with_country:
             m["country"] = country_of(d) or m.get("country")
-            m["genres"] = [g["name"] for g in d.get("genres", [])]
-        except requests.RequestException:
-            pass
+    except requests.RequestException:
+        pass
 
 
 def auto_match():
@@ -312,6 +376,19 @@ def auto_match():
         if res and res[0].get("poster_path"):
             apply_tmdb(m, res[0])
             done += 1
+    return done
+
+
+def fill_info():
+    """Fetch length, genres, public score, directors and cast for every matched movie that doesn't have them yet."""
+    done = 0
+    for m in movies:
+        if m.get("tmdb_id") and "crowd" not in m:
+            try:
+                m.update(info_from(tmdb_details(m["tmdb_id"])))
+                done += 1
+            except requests.RequestException:
+                continue
     return done
 
 
@@ -473,8 +550,9 @@ def add_movie():
         else:
             m = {"id": uuid.uuid4().hex[:8], "title": chosen["title"], "year": chosen["year"],
                  "country": None if country == "Unknown" else country, "tmdb_id": chosen["tmdb_id"],
-                 "poster": chosen["poster"], "genres": [g["name"] for g in (details or {}).get("genres", [])],
-                 "ratings": ratings, "added": datetime.now().strftime("%Y-%m-%d")}
+                 "poster": chosen["poster"], "genres": [], "ratings": ratings, "added": datetime.now().strftime("%Y-%m-%d")}
+            if details:
+                m.update(info_from(details))
             movies.append(m)
             watchlist[:] = [w for w in watchlist if w["id"] != chosen.get("watch_id")
                             and not (m["tmdb_id"] and w.get("tmdb_id") == m["tmdb_id"])]
@@ -566,6 +644,14 @@ def edit_movie():
                 n = auto_match()
             save(data, sha, f"Auto-match {n} posters")
             st.session_state.flash = f"Matched {n} of {missing} posters. Check them, and fix any wrong ones below."
+            st.rerun()
+    unfilled = sum(1 for m in movies if m.get("tmdb_id") and "crowd" not in m)
+    if unfilled and TMDB_KEY:
+        if wide_button(st, f"Fill In Movie Info ({unfilled} Missing)", key="fill"):
+            with st.spinner("Looking up movie info..."):
+                n = fill_info()
+            save(data, sha, f"Fill in info for {n} movies")
+            st.session_state.flash = f"Filled in the info for {n} of {unfilled} movies."
             st.rerun()
     by_id = {m["id"]: m for m in movies}
     mid = st.selectbox("Movie", list(by_id), format_func=lambda i: label_of(by_id[i]), key="edit_sel")
@@ -675,7 +761,9 @@ if page == "Movies":
         ctry = pick(c2, "Country", ["All Countries"] + countries, key="ctry", label_visibility="collapsed")
         shown = [m for m in movies if ctry == "All Countries" or (m.get("country") or "Unknown") == ctry]
         vals = [avg_of(m) for m in shown if avg_of(m) is not None]
-        st.markdown(f"**{len(shown)} movies**" + (f" | average {sum(vals) / len(vals):.1f}" if vals else ""))
+        mins = sum(m.get("runtime") or 0 for m in shown)
+        st.markdown(f"**{len(shown)} movies**" + (f" | average {sum(vals) / len(vals):.1f}" if vals else "")
+                    + (f" | {fmt_runtime(mins)} watched" if mins else ""))
         rated = lambda m: avg_of(m) if avg_of(m) is not None else -1
         if sort == "Top Rated":
             shown.sort(key=lambda m: (-rated(m), m["title"]))
@@ -710,4 +798,7 @@ else:
     if not movies:
         st.info("No movies yet.")
     else:
+        gap = sum(1 for m in movies if m.get("tmdb_id") and "crowd" not in m)
+        if gap:
+            st.info(f"{gap} movies are missing their details. Press Fill In Movie Info on the Edit Movie tab.")
         stats_html(stat_cards())
