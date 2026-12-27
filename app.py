@@ -1,5 +1,5 @@
 """Movie Ratings - web version (Streamlit).
-Anyone can VIEW. Only people with the password can add movies, change ratings and manage people.
+Anyone with the link can view, add movies, change ratings and manage people.
 Data lives in movie_data.json inside a separate private GitHub repo, so it survives restarts.
 Posters and movie details come from TMDB (themoviedb.org).
 """
@@ -9,12 +9,10 @@ import json
 import uuid
 from datetime import datetime
 
-import pandas as pd
 import requests
 import streamlit as st
 
 MIN_RATED = 5  # movies a person needs to have rated before they can win the Generous / Harshest Critic stats
-MIN_COUNTRY = 2  # movies a country needs before it can win Best Country
 URL = f"https://api.github.com/repos/{st.secrets['DATA_REPO']}/contents/movie_data.json"
 HEAD = {"Authorization": f"Bearer {st.secrets['GITHUB_TOKEN']}", "Accept": "application/vnd.github+json"}
 TMDB_KEY = st.secrets.get("TMDB_API_KEY", "")
@@ -157,24 +155,6 @@ def button_grid(grid_key, cells, cols=4):
                     tap(*cell)
 
 
-def compare_table(a, b, rows):
-    """Side-by-side comparison: names on top, label in the middle, each person's number on their side.
-    rows = [(label, (shown_a, number_a), (shown_b, number_b)), ...]. The higher number is highlighted."""
-    line = ("border-top:1px solid rgba(128,128,128,0.25);padding:8px 4px;line-height:1.2;"
-            "display:flex;align-items:center;justify-content:center;")
-    name_css = "font-weight:700;font-size:1.15rem;padding-bottom:8px;"
-    out = ['<div style="display:grid;grid-template-columns:1fr auto 1fr;text-align:center;padding-bottom:18px;">',
-           f'<div style="{name_css}">{html.escape(a)}</div><div></div>',
-           f'<div style="{name_css}">{html.escape(b)}</div>']
-    for label, (sa, na), (sb, nb) in rows:
-        win = "font-weight:700;color:#2a9d8f;"
-        out.append(f'<div style="{line}font-size:1.5rem;{win if na > nb else ""}">{sa}</div>'
-                   f'<div style="{line}font-size:0.85rem;opacity:0.7;padding:8px 14px;">{html.escape(label)}</div>'
-                   f'<div style="{line}font-size:1.5rem;{win if nb > na else ""}">{sb}</div>')
-    out.append("</div>")
-    st.markdown("".join(out), unsafe_allow_html=True)
-
-
 def counted(m):
     """The ratings that count towards averages: members only, unless guest ratings are switched on."""
     return {p: v for p, v in m["ratings"].items() if guests_on or not raters.get(p, {}).get("guest")}
@@ -271,8 +251,7 @@ def stat_cards():
     gaps = [(label_of(m), max(c.values()) - min(c.values())) for m in movies for c in [counted(m)] if len(c) >= 2]
     per = {p: [m["ratings"][p] for m in movies if p in m["ratings"]] for p in raters if guests_on or not raters[p].get("guest")}
     means = [(p, sum(v) / len(v)) for p, v in per.items() if len(v) >= MIN_RATED]
-    buffs = [(p, len(v)) for p, v in per.items() if v]
-    ctry = [(c, a) for c, n, a, _ in country_table() if n >= MIN_COUNTRY]
+    ctry = [(c, a) for c, n, a, _ in country_table()]
     f1 = lambda v: f"{v:.1f}"
     show = lambda rows, fmt: [(n, fmt(v), r) for n, v, r in rows]
     return [
@@ -280,10 +259,8 @@ def stat_cards():
         ("Wooden Spoon", "The lowest average rating.", show(ranked(avgs, high=False), f1)),
         ("Most Divisive", "The biggest gap between the highest and lowest rating a movie got.",
          show(ranked([g for g in gaps if g[1] > 0]), lambda v: f"{v:.0f} points apart")),
-        ("Most Generous Critic", f"The highest average rating given (at least {MIN_RATED} movies).", show(ranked(means), f1)),
         ("Harshest Critic", f"The lowest average rating given (at least {MIN_RATED} movies).", show(ranked(means, high=False), f1)),
-        ("Movie Buff", "The most movies rated.", show(ranked(buffs), lambda v: f"{v:.0f} movies")),
-        ("Best Country", f"The highest average rating by country (at least {MIN_COUNTRY} movies).", show(ranked(ctry), f1)),
+        ("Best Country", "The highest average rating by country of origin.", show(ranked(ctry), f1)),
     ]
 
 
@@ -339,7 +316,7 @@ def auto_match():
 
 
 def admin_tools():
-    """Add and manage people. Lives in the side panel (the small arrow at the top left), for logged-in users only."""
+    """Add and manage people. Lives in the side panel (the small arrow at the top left)."""
     if "side_flash" in st.session_state:
         st.success(st.session_state.pop("side_flash"))
     with st.form("add", clear_on_submit=True):
@@ -463,6 +440,12 @@ def add_movie():
     with c2:
         st.markdown(f"### {chosen['title']}" + (f" ({chosen['year']})" if chosen["year"] else ""))
         st.button("Pick A Different Movie", key="add_reset", on_click=reset_add)
+        if chosen.get("watch_id") and st.button("Remove From Watchlist", key="add_unwatch"):
+            watchlist[:] = [w for w in watchlist if w["id"] != chosen["watch_id"]]
+            save(data, sha, f"Remove {chosen['title']} from the watchlist")
+            reset_add()
+            st.session_state.flash = f"Removed {chosen['title']} from the watchlist."
+            st.rerun()
     dup = next((m for m in movies if (chosen["tmdb_id"] and m.get("tmdb_id") == chosen["tmdb_id"])
                 or (m["title"].lower() == chosen["title"].lower() and m.get("year") == chosen["year"])), None)
     if dup:
@@ -551,30 +534,27 @@ def add_watch():
 
 
 def watchlist_view():
+    """A grid of posters with the names underneath. Tap a poster to rate that movie."""
     if not watchlist:
         st.info("Nothing on the watchlist yet.")
         return
     st.markdown(f"**{len(watchlist)} to watch**")
-    for w in reversed(watchlist):  # newest first
-        with st.container(key=f"grid_wl_{w['id']}"):
-            c1, c2 = st.columns([1, 3])
-            with c1:
-                show_poster(w)
-            with c2:
-                st.markdown(f"**{w['title']}**" + (f" ({w['year']})" if w.get("year") else ""))
-                sub = " | ".join(x for x in (w.get("country"), ", ".join(w.get("genres", [])[:2])) if x)
-                if sub:
-                    st.markdown(f'<span style="opacity:0.65;">{html.escape(sub)}</span>', unsafe_allow_html=True)
-        if authed:
-            with st.container(key=f"grid_wb_{w['id']}"):
-                b1, b2 = st.columns(2)
-                wide_button(b1, "Watched It", key=f"wd_{w['id']}", type="primary", on_click=watched_it, args=(w,))
-                if wide_button(b2, "Remove", key=f"wr_{w['id']}"):
-                    watchlist.remove(w)
-                    save(data, sha, f"Remove {w['title']} from the watchlist")
-                    st.session_state.flash = f"Removed {w['title']} from the watchlist."
-                    st.rerun()
-        st.divider()
+    css = ['[class*="st-key-wp_"] button{aspect-ratio:2/3;width:100% !important;min-height:0 !important;height:auto !important;'
+           'padding:0 !important;background-size:cover !important;background-position:center !important;'
+           'background-repeat:no-repeat !important;border:1px solid rgba(128,128,128,0.35) !important;border-radius:6px !important;}'
+           '[class*="st-key-wp_"] button:hover{border-color:#ff4b4b !important;}']
+    items = list(reversed(watchlist))  # newest first
+    with st.container(key="grid_wp"):
+        for i in range(0, len(items), 3):
+            for col, w in zip(st.columns(3), items[i:i + 3]):
+                if w.get("poster"):  # the poster is the button's background; its label is hidden
+                    css.append(f'.st-key-wp_{w["id"]} button{{background-image:url("{IMG}w342{w["poster"]}") !important;'
+                               f'color:transparent !important;}}.st-key-wp_{w["id"]} button p{{opacity:0;}}')
+                wide_button(col, w["title"], key=f"wp_{w['id']}", on_click=watched_it, args=(w,))
+                year = f'<br><span style="opacity:0.6;">{w["year"]}</span>' if w.get("year") else ""
+                col.markdown(f'<div style="text-align:center;font-size:0.85rem;line-height:1.25;padding:2px 0 14px 0;">'
+                             f'{html.escape(w["title"])}{year}</div>', unsafe_allow_html=True)
+    st.markdown("<style>" + "".join(css) + "</style>", unsafe_allow_html=True)
 
 
 # ---------- edit a movie ----------
@@ -639,23 +619,6 @@ st.title("Movie Ratings")
 data, sha = load()
 raters, movies = data.setdefault("raters", {}), data.setdefault("movies", [])
 watchlist = data.setdefault("watchlist", [])  # movies to watch later
-authed = st.session_state.get("auth", False)
-
-with st.expander("Logged In" if authed else "Login (Needed To Edit)"):
-    if authed:
-        if st.button("Log Out"):
-            st.session_state.auth = False
-            st.session_state.page = "Movies"
-            st.rerun()
-    else:
-        pw = st.text_input("Password", type="password")
-        if st.button("Log In"):
-            if pw == st.secrets["APP_PASSWORD"]:
-                st.session_state.auth = True
-                st.rerun()
-            else:
-                st.error("Wrong password")
-
 if "flash_err" in st.session_state:
     st.error(st.session_state.pop("flash_err"))
 if "flash" in st.session_state:
@@ -693,11 +656,10 @@ with st.sidebar:
     st.checkbox("Include Guest Ratings", key="guests",
                 help="Guests' ratings are always shown, but only count towards averages when this is on.")
     guests_on = bool(st.session_state.get("guests", False))
-    if authed:
-        st.divider()
-        admin_tools()
+    st.divider()
+    admin_tools()
 
-pages = ["Movies", "Watchlist"] + (["Add Movie", "Edit Movie"] if authed else []) + ["People", "Countries", "Stats"]
+pages = ["Movies", "Watchlist", "Add Movie", "Edit Movie", "Stats"]
 if st.session_state.get("page") not in pages:
     st.session_state.page = "Movies"
 page = st.radio("Page", pages, horizontal=True, key="page", label_visibility="collapsed")
@@ -729,8 +691,7 @@ if page == "Movies":
 
 # ----- watchlist -----
 elif page == "Watchlist":
-    if authed:
-        add_watch()
+    add_watch()
     watchlist_view()
 
 # ----- add movie -----
@@ -743,62 +704,6 @@ elif page == "Edit Movie":
         edit_movie()
     else:
         st.info("No movies yet.")
-
-# ----- people -----
-elif page == "People":
-    if not raters:
-        st.info("No people yet.")
-    else:
-        rows = []
-        for p, info in raters.items():
-            v = [m["ratings"][p] for m in movies if p in m["ratings"]]
-            rows.append({"Person": p + (" (guest)" if info.get("guest") else ""), "Movies": len(v),
-                         "Average": round(sum(v) / len(v), 1) if v else None, "Highest": max(v) if v else None,
-                         "Lowest": min(v) if v else None, "10s": v.count(10)})
-        st.dataframe(pd.DataFrame(rows), hide_index=True, height=35 * (len(rows) + 1) + 3)
-        if len(raters) >= 2:
-            st.subheader("Compare Two People")
-            names = list(raters)
-            c1, c2 = st.columns(2)
-            a = pick(c1, "First", names, key="cmp_a", label_visibility="collapsed")
-            b = pick(c2, "Second", [n for n in names if n != a], key="cmp_b", label_visibility="collapsed")
-            ra = {m["id"]: m["ratings"][a] for m in movies if a in m["ratings"]}
-            rb = {m["id"]: m["ratings"][b] for m in movies if b in m["ratings"]}
-            both = [m for m in movies if m["id"] in ra and m["id"] in rb]
-            if ra and rb:
-                mean = lambda d: sum(d.values()) / len(d)
-                compare_table(a, b, [("Movies Rated", (len(ra), len(ra)), (len(rb), len(rb))),
-                                     ("Average Given", (f"{mean(ra):.1f}", mean(ra)), (f"{mean(rb):.1f}", mean(rb))),
-                                     ("10s Given", (list(ra.values()).count(10),) * 2, (list(rb.values()).count(10),) * 2)])
-            if both:
-                gaps = sorted(both, key=lambda m: -abs(ra[m["id"]] - rb[m["id"]]))
-                close = sum(abs(ra[m["id"]] - rb[m["id"]]) <= 1 for m in both)
-                st.markdown(f"**{len(both)} movies watched by both** | within 1 point on {round(100 * close / len(both))}% of them")
-                st.dataframe(pd.DataFrame([{"Movie": label_of(m), a: ra[m["id"]], b: rb[m["id"]],
-                                            "Gap": abs(ra[m["id"]] - rb[m["id"]])} for m in gaps[:5]]), hide_index=True)
-            else:
-                st.info("They haven't rated any of the same movies yet.")
-
-# ----- countries -----
-elif page == "Countries":
-    table = country_table()
-    if not table:
-        st.info("No movies yet.")
-    else:
-        st.markdown(ARROW_CSS, unsafe_allow_html=True)
-        out = []
-        for c, n, avg, ms in table:
-            more = "".join('<div style="display:flex;justify-content:space-between;gap:12px;padding:6px 0 0 12px;">'
-                           f'<div>{html.escape(t)}</div><div style="color:#2a9d8f;">{a:.1f}</div></div>' for t, a in ms)
-            out.append(
-                '<details class="aw" style="border-top:1px solid rgba(128,128,128,0.25);padding:12px 4px;"><summary>'
-                '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;">'
-                f'<div style="font-weight:700;font-size:1.15rem;">{html.escape(c)} <span style="opacity:0.6;font-weight:400;">({n})</span></div>'
-                f'<div style="font-weight:700;font-size:1.4rem;color:#2a9d8f;"><span class="arrow"></span>{avg:.1f}</div></div>'
-                '<div style="height:8px;margin-top:6px;border-radius:4px;background:rgba(128,128,128,0.16);">'
-                f'<div style="height:100%;width:{avg * 10:.0f}%;border-radius:4px;background:#2a9d8f;"></div></div>'
-                f'</summary>{more}</details>')
-        st.markdown("".join(out), unsafe_allow_html=True)
 
 # ----- stats -----
 else:
