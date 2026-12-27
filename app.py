@@ -468,7 +468,7 @@ def add_movie():
     if dup:
         st.warning(f"{label_of(dup)} is already in the list. You can change its ratings in Edit Movie.")
     options = country_options()
-    guess = country_of(details) if details else None
+    guess = chosen.get("country") or (country_of(details) if details else None)
     country = st.selectbox("Country", options, index=options.index(guess) if guess in options else 0,
                            key=f"add_country_{chosen['tmdb_id'] or chosen['title']}")
     st.markdown("**Who Watched**")
@@ -493,10 +493,88 @@ def add_movie():
                  "poster": chosen["poster"], "genres": [g["name"] for g in (details or {}).get("genres", [])],
                  "ratings": ratings, "added": datetime.now().strftime("%Y-%m-%d")}
             movies.append(m)
+            watchlist[:] = [w for w in watchlist if w["id"] != chosen.get("watch_id")
+                            and not (m["tmdb_id"] and w.get("tmdb_id") == m["tmdb_id"])]
             save(data, sha, f"Add movie {m['title']}")
             reset_add()
             st.session_state.flash = f"Added {label_of(m)}. Average {avg_of(m):.1f}" if avg_of(m) is not None else f"Added {label_of(m)}."
             st.rerun()
+
+
+# ---------- watchlist ----------
+def watched_it(w):
+    """'Watched It': open the Add Movie screen with this movie already chosen, ready for ratings."""
+    st.session_state.add_pick = {"tmdb_id": w.get("tmdb_id"), "title": w["title"], "year": w.get("year"),
+                                 "poster": w.get("poster"), "country": w.get("country"), "watch_id": w["id"]}
+    st.session_state.add_who = []
+    for k in [k for k in st.session_state if str(k).startswith("add_r_")]:
+        del st.session_state[k]
+    st.session_state.page = "Add Movie"
+
+
+def put_on_watchlist(item, message):
+    watchlist.append(item)
+    save(data, sha, f"Watchlist: {item['title']}")
+    st.session_state.wl_n = st.session_state.get("wl_n", 0) + 1  # a fresh, empty search box
+    st.session_state.flash = message
+    st.rerun()
+
+
+@st.fragment
+def add_watch():
+    n = st.session_state.get("wl_n", 0)
+    q = st.text_input("Search For A Movie To Watch", key=f"wl_q_{n}")
+    if len(q.strip()) >= 2 and TMDB_KEY:
+        def pick_watch(r):
+            if any(m.get("tmdb_id") == r["id"] for m in movies):
+                st.markdown('<span style="opacity:0.65;">Already rated</span>', unsafe_allow_html=True)
+            elif any(w.get("tmdb_id") == r["id"] for w in watchlist):
+                st.markdown('<span style="opacity:0.65;">Already on the watchlist</span>', unsafe_allow_html=True)
+            elif st.button("Add To Watchlist", key=f"wl_{r['id']}"):
+                try:
+                    d = tmdb_details(r["id"])
+                except requests.RequestException:
+                    d = {}
+                put_on_watchlist({"id": uuid.uuid4().hex[:8], "title": r["title"], "year": year_of(r), "tmdb_id": r["id"],
+                                  "poster": r.get("poster_path"), "country": country_of(d) if d else None,
+                                  "genres": [g["name"] for g in d.get("genres", [])],
+                                  "added": datetime.now().strftime("%Y-%m-%d")}, f"{r['title']} added to the watchlist.")
+        search_results(q.strip(), "wls", pick_watch)
+    with st.expander("Can't Find It? Add It By Hand"):
+        with st.form("wl_manual", clear_on_submit=True):
+            t = st.text_input("Title")
+            y = st.number_input("Year (0 If Unknown)", 0, 2100, 0)
+            if form_btn(st, "Add To Watchlist") and t.strip():
+                put_on_watchlist({"id": uuid.uuid4().hex[:8], "title": t.strip(), "year": int(y) or None, "tmdb_id": None,
+                                  "poster": None, "country": None, "genres": [],
+                                  "added": datetime.now().strftime("%Y-%m-%d")}, f"{t.strip()} added to the watchlist.")
+
+
+def watchlist_view():
+    if not watchlist:
+        st.info("Nothing on the watchlist yet.")
+        return
+    st.markdown(f"**{len(watchlist)} to watch**")
+    for w in reversed(watchlist):  # newest first
+        with st.container(key=f"grid_wl_{w['id']}"):
+            c1, c2 = st.columns([1, 3])
+            with c1:
+                show_poster(w)
+            with c2:
+                st.markdown(f"**{w['title']}**" + (f" ({w['year']})" if w.get("year") else ""))
+                sub = " | ".join(x for x in (w.get("country"), ", ".join(w.get("genres", [])[:2])) if x)
+                if sub:
+                    st.markdown(f'<span style="opacity:0.65;">{html.escape(sub)}</span>', unsafe_allow_html=True)
+        if authed:
+            with st.container(key=f"grid_wb_{w['id']}"):
+                b1, b2 = st.columns(2)
+                wide_button(b1, "Watched It", key=f"wd_{w['id']}", type="primary", on_click=watched_it, args=(w,))
+                if wide_button(b2, "Remove", key=f"wr_{w['id']}"):
+                    watchlist.remove(w)
+                    save(data, sha, f"Remove {w['title']} from the watchlist")
+                    st.session_state.flash = f"Removed {w['title']} from the watchlist."
+                    st.rerun()
+        st.divider()
 
 
 # ---------- edit a movie ----------
@@ -560,6 +638,7 @@ st.set_page_config(page_title="Movie Ratings", initial_sidebar_state="collapsed"
 st.title("Movie Ratings")
 data, sha = load()
 raters, movies = data.setdefault("raters", {}), data.setdefault("movies", [])
+watchlist = data.setdefault("watchlist", [])  # movies to watch later
 authed = st.session_state.get("auth", False)
 
 with st.expander("Logged In" if authed else "Login (Needed To Edit)"):
@@ -603,7 +682,8 @@ st.markdown("""
 [class*="st-key-grid_"] button { min-height: 2.8rem; padding: 0.25rem 0.2rem; }
 [class*="st-key-grid_"] button p { font-size: 0.9rem; line-height: 1.1; overflow-wrap: anywhere; }
 [class*="st-key-grid_rate"] button p { font-size: 1.15rem; font-weight: 600; }
-[class*="st-key-grid_add_"] [data-testid="stColumn"]:first-child, [class*="st-key-grid_fix"] [data-testid="stColumn"]:first-child {
+[class*="st-key-grid_add_"] [data-testid="stColumn"]:first-child, [class*="st-key-grid_fix"] [data-testid="stColumn"]:first-child,
+[class*="st-key-grid_wl"] [data-testid="stColumn"]:first-child {
     flex: 0 0 76px !important; }
 </style>
 """, unsafe_allow_html=True)
@@ -617,7 +697,7 @@ with st.sidebar:
         st.divider()
         admin_tools()
 
-pages = ["Movies"] + (["Add Movie", "Edit Movie"] if authed else []) + ["People", "Countries", "Stats"]
+pages = ["Movies", "Watchlist"] + (["Add Movie", "Edit Movie"] if authed else []) + ["People", "Countries", "Stats"]
 if st.session_state.get("page") not in pages:
     st.session_state.page = "Movies"
 page = st.radio("Page", pages, horizontal=True, key="page", label_visibility="collapsed")
@@ -646,6 +726,12 @@ if page == "Movies":
         numbered = sort in ("Top Rated", "Lowest Rated")
         st.markdown(movies_html([(i if numbered else None, m) for i, m in enumerate(shown, 1)]), unsafe_allow_html=True)
         st.caption("Posters and movie details from TMDB. This app is not endorsed or certified by TMDB.")
+
+# ----- watchlist -----
+elif page == "Watchlist":
+    if authed:
+        add_watch()
+    watchlist_view()
 
 # ----- add movie -----
 elif page == "Add Movie":
