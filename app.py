@@ -887,9 +887,10 @@ if page == "Movies":
     else:
         c1, c2 = st.columns(2)
         sort = pick(c1, "Sort", SORTS, key="sort", label_visibility="collapsed")
-        countries = sorted({m.get("country") or "Unknown" for m in movies})
-        ctry = pick(c2, "Country", ["All Countries"] + countries, key="ctry", label_visibility="collapsed")
-        shown = [m for m in movies if ctry == "All Countries" or (m.get("country") or "Unknown") == ctry]
+        q = c2.text_input("Search", key="movie_q", placeholder="Search movies", label_visibility="collapsed").strip().lower()
+        words = lambda m: " ".join([m["title"], str(m.get("year") or ""), m.get("country") or "", *m.get("directors", []),
+                                    *m.get("cast", []), *m.get("genres", [])]).lower()
+        shown = [m for m in movies if q in words(m)]
         vals = [avg_of(m) for m in shown if avg_of(m) is not None]
         mins = sum(m.get("runtime") or 0 for m in shown)
         st.markdown(f"**{len(shown)} movies**" + (f" | average {sum(vals) / len(vals):.1f}" if vals else "")
@@ -903,7 +904,9 @@ if page == "Movies":
             shown.reverse()
         elif sort == "A-Z":
             shown.sort(key=lambda m: m["title"].lower())
-        if st.session_state.get("list_view"):
+        if not shown:
+            st.info("No movies match that search.")
+        elif st.session_state.get("list_view"):
             numbered = sort in ("Top Rated", "Lowest Rated")
             movie_list([(i if numbered else None, m) for i, m in enumerate(shown, 1)])
         else:
